@@ -13,6 +13,39 @@ import (
 	"agentflow/internal/runtime"
 )
 
+func withClarifyRepositoryCache(ctx context.Context, userID int64) context.Context {
+	ctx = runtime.WithRepositoryCacheFor(ctx, domain.SandboxDriverNative)
+	return gitwork.WithCacheUser(ctx, userID)
+}
+
+func repositoryContextForClarify(repo domain.Repository, baseBranch string) domain.RepositoryContext {
+	return domain.RepositoryContext{
+		RepositoryID:      repo.ID,
+		Provider:          repo.Provider,
+		Name:              repo.Name,
+		CloneURL:          repo.CloneURL,
+		DefaultBranch:     repo.DefaultBranch,
+		BaseBranch:        baseBranch,
+		GongfengProjectID: repo.GongfengProjectID,
+		WebURL:            repo.WebURL,
+		LocalPath:         repo.LocalPath,
+	}
+}
+
+func finalizeClarifyCheckout(ctx context.Context, cacheDir, cloneURL, baseBranch string) error {
+	if err := applyWorkspaceGitAuth(ctx, cacheDir); err != nil {
+		return err
+	}
+	if _, err := gitC(ctx, cacheDir, "remote", "set-url", "--", "origin", cloneURL); err != nil {
+		return fmt.Errorf("set origin url: %w", err)
+	}
+	if _, err := gitC(ctx, cacheDir, "rev-parse", "--verify", "refs/remotes/origin/"+baseBranch+"^{commit}"); err != nil {
+		_ = os.RemoveAll(cacheDir)
+		return fmt.Errorf("clarify base branch %q is not a remote branch: %w", baseBranch, err)
+	}
+	return nil
+}
+
 // PrepareClarifyWorkspace ensures a local, up-to-date checkout of the given
 // repository exists at cacheDir for use during requirement clarification.
 //
@@ -26,13 +59,14 @@ import (
 // caller only needs to supply the resolved token (see ResolveClarifyGitToken).
 //
 // On success the checkout directory (cacheDir) is returned.
-func PrepareClarifyWorkspace(ctx context.Context, cacheDir string, repo domain.Repository, credentials runtime.RunCredentials) (string, error) {
-	return PrepareClarifyWorkspaceAtBranch(ctx, cacheDir, repo, "", credentials)
+func PrepareClarifyWorkspace(ctx context.Context, cacheDir string, repo domain.Repository, credentials runtime.RunCredentials, responsibleUserID int64) (string, error) {
+	return PrepareClarifyWorkspaceAtBranch(ctx, cacheDir, repo, "", credentials, responsibleUserID)
 }
 
 // PrepareClarifyWorkspaceAtBranch checks out the requirement's selected branch.
 // An empty branch uses the repository default, as in PrepareClarifyWorkspace.
-func PrepareClarifyWorkspaceAtBranch(ctx context.Context, cacheDir string, repo domain.Repository, baseBranch string, credentials runtime.RunCredentials) (string, error) {
+// responsibleUserID scopes the host git mirror cache to the same user as SOP runs.
+func PrepareClarifyWorkspaceAtBranch(ctx context.Context, cacheDir string, repo domain.Repository, baseBranch string, credentials runtime.RunCredentials, responsibleUserID int64) (string, error) {
 	cloneURL := strings.TrimSpace(repo.CloneURL)
 	if cloneURL == "" {
 		return "", fmt.Errorf("repository %q has no cloneUrl", repo.ID)
@@ -69,6 +103,18 @@ func PrepareClarifyWorkspaceAtBranch(ctx context.Context, cacheDir string, repo 
 	// Clear any stale non-git leftovers before cloning.
 	_ = os.RemoveAll(cacheDir)
 
+	cacheCtx := withClarifyRepositoryCache(ctx, responsibleUserID)
+	repository := repositoryContextForClarify(repo, baseBranch)
+	if cloned, err := cloneFromRepositoryCache(cacheCtx, cacheDir, repository, baseBranch); cloned || err != nil {
+		if err != nil {
+			return "", err
+		}
+		if err := finalizeClarifyCheckout(ctx, cacheDir, cloneURL, baseBranch); err != nil {
+			return "", err
+		}
+		return cacheDir, nil
+	}
+
 	args := []string{
 		"clone", "--no-hardlinks", "--single-branch", "--depth", "1",
 		"--branch", baseBranch,
@@ -78,17 +124,8 @@ func PrepareClarifyWorkspaceAtBranch(ctx context.Context, cacheDir string, repo 
 		_ = os.RemoveAll(cacheDir)
 		return "", fmt.Errorf("clone clarify workspace: %w", err)
 	}
-	if err := applyWorkspaceGitAuth(ctx, cacheDir); err != nil {
+	if err := finalizeClarifyCheckout(ctx, cacheDir, cloneURL, baseBranch); err != nil {
 		return "", err
-	}
-	if _, err := gitC(ctx, cacheDir, "remote", "set-url", "--", "origin", cloneURL); err != nil {
-		return "", fmt.Errorf("set origin url: %w", err)
-	}
-	// git clone --branch also accepts tags. Requirements must start from an
-	// actual remote branch, matching the explicit refs/heads refresh path.
-	if _, err := gitC(ctx, cacheDir, "rev-parse", "--verify", "refs/remotes/origin/"+baseBranch+"^{commit}"); err != nil {
-		_ = os.RemoveAll(cacheDir)
-		return "", fmt.Errorf("clarify base branch %q is not a remote branch: %w", baseBranch, err)
 	}
 	return cacheDir, nil
 }

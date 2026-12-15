@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/runtime"
 )
 
 func selectedBranchTestRemote(t *testing.T) (string, string) {
@@ -36,10 +37,10 @@ func TestClarifyWorkspaceUsesSelectedBranchAndRefreshesAcrossBranches(t *testing
 	cache := filepath.Join(t.TempDir(), "checkout")
 	repository := domain.Repository{ID: "repo", CloneURL: remote, DefaultBranch: "master"}
 	ctx := context.Background()
-	if _, err := PrepareClarifyWorkspace(ctx, cache, repository, testRunCredentials("test-token")); err != nil {
+	if _, err := PrepareClarifyWorkspace(ctx, cache, repository, testRunCredentials("test-token"), 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := PrepareClarifyWorkspaceAtBranch(ctx, cache, repository, "feature/continue", testRunCredentials("test-token")); err != nil {
+	if _, err := PrepareClarifyWorkspaceAtBranch(ctx, cache, repository, "feature/continue", testRunCredentials("test-token"), 0); err != nil {
 		t.Fatal(err)
 	}
 	assertContent := func(want string) {
@@ -56,11 +57,11 @@ func TestClarifyWorkspaceUsesSelectedBranchAndRefreshesAcrossBranches(t *testing
 	mustGit(t, source, "checkout", "feature/continue")
 	gitCommitFile(t, source, "version.txt", "latest feature work\n")
 	mustGit(t, source, "push", remote, "feature/continue")
-	if _, err := PrepareClarifyWorkspaceAtBranch(ctx, cache, repository, "feature/continue", testRunCredentials("test-token")); err != nil {
+	if _, err := PrepareClarifyWorkspaceAtBranch(ctx, cache, repository, "feature/continue", testRunCredentials("test-token"), 0); err != nil {
 		t.Fatal(err)
 	}
 	assertContent("latest feature work\n")
-	if _, err := PrepareClarifyWorkspaceAtBranch(ctx, cache, repository, "feature/missing", testRunCredentials("test-token")); err == nil {
+	if _, err := PrepareClarifyWorkspaceAtBranch(ctx, cache, repository, "feature/missing", testRunCredentials("test-token"), 0); err == nil {
 		t.Fatal("missing selected branch must fail instead of falling back to master")
 	}
 }
@@ -90,13 +91,37 @@ func TestPrepareRepositoryStartsWorkFromSelectedBranch(t *testing.T) {
 	}
 }
 
+func TestClarifyWorkspaceUsesHostRepositoryCache(t *testing.T) {
+	t.Parallel()
+	t.Setenv("LOOPFORGE_GIT_CACHE", "1")
+	_, remote := selectedBranchTestRemote(t)
+	cacheRoot := filepath.Join(t.TempDir(), "mirror-root")
+	if err := runtime.SetRepositoryCacheRoot(cacheRoot); err != nil {
+		t.Fatal(err)
+	}
+	checkout := filepath.Join(t.TempDir(), "clarify-checkout")
+	repository := domain.Repository{ID: "repo", CloneURL: remote, DefaultBranch: "master"}
+	ctx := context.Background()
+	if _, err := PrepareClarifyWorkspaceAtBranch(ctx, checkout, repository, "master", testRunCredentials("test-token"), 1); err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(filepath.Join(checkout, "version.txt"))
+	if err != nil || string(content) != "master baseline\n" {
+		t.Fatalf("checkout content = %q, err=%v", content, err)
+	}
+	second := filepath.Join(t.TempDir(), "clarify-checkout-2")
+	if _, err := PrepareClarifyWorkspaceAtBranch(ctx, second, repository, "master", testRunCredentials("test-token"), 1); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestClarifySelectedBranchRejectsTagOnlyRef(t *testing.T) {
 	t.Parallel()
 	source, remote := selectedBranchTestRemote(t)
 	mustGit(t, source, "tag", "release-v1")
 	mustGit(t, source, "push", remote, "refs/tags/release-v1")
 	repository := domain.Repository{ID: "repo", CloneURL: remote, DefaultBranch: "master"}
-	if _, err := PrepareClarifyWorkspaceAtBranch(context.Background(), filepath.Join(t.TempDir(), "checkout"), repository, "release-v1", testRunCredentials("test-token")); err == nil {
+	if _, err := PrepareClarifyWorkspaceAtBranch(context.Background(), filepath.Join(t.TempDir(), "checkout"), repository, "release-v1", testRunCredentials("test-token"), 0); err == nil {
 		t.Fatal("tag-only ref must not be accepted as a selected branch")
 	}
 }

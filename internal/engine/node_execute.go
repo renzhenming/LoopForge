@@ -760,6 +760,8 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		stagingCheckout = !current.UsesConversationWorkspace() && !runner.SupportsIntegrate()
 	}
 	checkoutCtx := runtime.WithRepositoryCacheIn(ctx, sb.Unwrap())
+	checkoutCtx = gitwork.WithCacheUser(checkoutCtx, current.ExecutionContext.ResponsibleUserID)
+	checkoutCtx, cacheStats := gitwork.WithCacheStats(checkoutCtx)
 	if current.UsesConversationWorkspace() {
 		checkoutCtx = runtime.WithSandboxGit(ctx, sb.Unwrap(), gitCredentials)
 	}
@@ -768,11 +770,22 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		if !stagingCheckout {
 			return nil
 		}
+		checkoutStarted := time.Now()
 		if err := prepareRepositories(checkoutCtx, sb.Workspace(), current.RepositoryContexts(), current.UsesConversationWorkspace()); err != nil {
 			return explainGitAuthFailure(fmt.Errorf("repository checkout: %w", err), strings.TrimSpace(gitTok) != "" || len(gitCredentials.GitHTTPCredentials) > 0)
 		}
+		checkoutMs := time.Since(checkoutStarted).Milliseconds()
 		for _, rc := range current.RepositoryContexts() {
-			e.observe(runID, node.ID, domain.TelemetryEvent{Category: "sandbox", Name: "repository.checked_out", Phase: "finish", Message: rc.Name + " @ " + rc.WorkBranch, Attributes: map[string]any{"repositoryId": rc.RepositoryID, "repositoryDir": rc.WorkspaceDir, "baseBranch": rc.BaseBranch, "workBranch": rc.WorkBranch}})
+			attrs := map[string]any{
+				"repositoryId": rc.RepositoryID, "repositoryDir": rc.WorkspaceDir,
+				"baseBranch": rc.BaseBranch, "workBranch": rc.WorkBranch, "durationMs": checkoutMs,
+			}
+			if result, ok := cacheStats.Result(rc.RepositoryID); ok {
+				for key, value := range gitwork.CacheAttributes(result) {
+					attrs[key] = value
+				}
+			}
+			e.observe(runID, node.ID, domain.TelemetryEvent{Category: "sandbox", Name: "repository.checked_out", Phase: "finish", Message: rc.Name + " @ " + rc.WorkBranch, Attributes: attrs})
 		}
 		return nil
 	}); err != nil {
@@ -996,6 +1009,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				Message:    fmt.Sprintf(lang.Text("%s 脚本执行%s · %d ms · 输出 %d bytes", "%s script: %s · %d ms · %d output bytes"), scriptLanguageLabel(language), status, duration.Milliseconds(), len(rawOutput)),
 				Attributes: map[string]any{"language": language, "status": status, "durationMs": duration.Milliseconds(), "outputBytes": len(rawOutput)},
 			})
+			runErr = scriptNodeExecutionError(runErr, rawOutput)
 			// A failed script keeps an empty output so the run card shows the
 			// error instead of a "no stdout" summary as the script's last lines.
 			if runErr == nil && strings.TrimSpace(rawOutput) == "" {
@@ -1788,6 +1802,98 @@ func markKnowledgeReadsCited(reads []domain.KnowledgeRead, attempt int, output s
 		}
 		domain.MarkKnowledgeReadCitedSources(&reads[i], sources)
 	}
+}
+
+// scriptNodeExecutionError attaches the last meaningful stdout line from a
+// script or gate command when the process error is only an exit code.
+func scriptNodeExecutionError(err error, output string) error {
+	if err == nil {
+		return nil
+	}
+	detail := scriptFailureDetail(output)
+	if detail == "" {
+		return err
+	}
+	msg := err.Error()
+	if strings.Contains(msg, detail) {
+		return err
+	}
+	return fmt.Errorf("%s — %s", msg, detail)
+}
+
+const (
+	waveNextFeedbackBegin = "--- wave-next-build-feedback ---"
+	waveNextFeedbackEnd   = "--- end wave-next-build-feedback ---"
+)
+
+func scriptFailureDetail(output string) string {
+	text := strings.TrimSpace(output)
+	if text == "" || strings.HasPrefix(text, "# 脚本执行结果") {
+		return ""
+	}
+	if stdout, isReport := scriptExecutionReportStdout(text); isReport {
+		if stdout == "" {
+			return ""
+		}
+		text = stdout
+	}
+	if block := extractMarkedBlock(text, waveNextFeedbackBegin, waveNextFeedbackEnd); block != "" {
+		const limit = 8_000
+		if len(block) > limit {
+			return block[:limit] + "…"
+		}
+		return block
+	}
+	lines := strings.Split(text, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		if len(line) > 2_000 {
+			line = line[len(line)-2_000:]
+		}
+		return line
+	}
+	if len(text) > 2_000 {
+		return text[len(text)-2_000:]
+	}
+	return text
+}
+
+func extractMarkedBlock(text, begin, end string) string {
+	start := strings.Index(text, begin)
+	if start < 0 {
+		return ""
+	}
+	start += len(begin)
+	rest := text[start:]
+	finish := strings.Index(rest, end)
+	if finish < 0 {
+		return strings.TrimSpace(rest)
+	}
+	return strings.TrimSpace(rest[:finish])
+}
+
+// scriptExecutionReportStdout extracts the stdout section from the engine's
+// script summary markdown. Placeholder reports use「标准输出：无」and carry no detail.
+func scriptExecutionReportStdout(text string) (stdout string, isReport bool) {
+	if !strings.HasPrefix(text, "# 脚本执行结果") {
+		return "", false
+	}
+	const marker = "标准输出："
+	idx := strings.Index(text, marker)
+	if idx < 0 {
+		return "", true
+	}
+	rest := strings.TrimSpace(text[idx+len(marker):])
+	if rest == "" || rest == "无" {
+		return "", true
+	}
+	if cut := strings.Index(rest, "\n\n- "); cut >= 0 {
+		rest = rest[:cut]
+	}
+	return strings.TrimSpace(rest), true
 }
 
 func clipHumanGateDetail(detail string) string {

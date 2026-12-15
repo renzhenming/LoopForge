@@ -362,6 +362,18 @@ func TestSafeGitRefAndNodeFormattingHelpers(t *testing.T) {
 	if len(clipHumanGateDetail(strings.Repeat("x ", 400))) > 303 || clipHumanGateDetail(" a \n b ") != "a b" {
 		t.Fatal("gate clipping")
 	}
+	err := scriptNodeExecutionError(errors.New("exit status 1"), "log line\n阻断：design 关卡：缺少 acIds\n")
+	if err == nil || !strings.Contains(err.Error(), "阻断：design") {
+		t.Fatalf("script failure detail = %v", err)
+	}
+	waveOut := "续波：wave-1 → wave-2。\n--- wave-next-build-feedback ---\nhandoff.slice: wave-2\nAC-5, AC-7\n--- end wave-next-build-feedback ---\n"
+	err = scriptNodeExecutionError(errors.New("exit status 1"), waveOut)
+	if err == nil || !strings.Contains(err.Error(), "handoff.slice: wave-2") || !strings.Contains(err.Error(), "AC-5") {
+		t.Fatalf("wave-next feedback block = %v", err)
+	}
+	if scriptFailureDetail("# 脚本执行结果\n\n") != "" {
+		t.Fatal("skip placeholder stdout")
+	}
 	if joinGateCommands([]string{" ", "echo one"}, nil) != "echo one" || !strings.HasPrefix(joinGateCommands([]string{"echo one", "echo two"}, nil), "set -e") {
 		t.Fatal("gate command joining")
 	}

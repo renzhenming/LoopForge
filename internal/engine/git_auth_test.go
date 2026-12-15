@@ -16,7 +16,7 @@ func TestPrepareClarifyWorkspaceRequiresGitToken(t *testing.T) {
 	t.Parallel()
 	_, err := PrepareClarifyWorkspace(context.Background(), t.TempDir(), domain.Repository{
 		ID: "repo", CloneURL: "https://git.example.com/a/b.git",
-	}, testRunCredentials(""))
+	}, testRunCredentials(""), 0)
 	if err == nil || !strings.Contains(err.Error(), "clone clarify workspace") {
 		t.Fatalf("empty token error = %v", err)
 	}

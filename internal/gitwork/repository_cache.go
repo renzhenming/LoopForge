@@ -3,6 +3,7 @@ package gitwork
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,11 +45,16 @@ func RepositoryCachePath(root, repositoryID string) string {
 	return filepath.Join(root, id+".git")
 }
 
-// CloneFromRepositoryCache authenticates to the remote and makes an
-// independent checkout of branch using the refreshed cache as the transport.
-// The destination must be empty. The cache is never needed at runtime.
+// CloneFromRepositoryCache authenticates to the remote and checks out branch.
+// The destination must be empty. LOOPFORGE_GIT_CACHE=0 copies objects over
+// Git's transport, so the checkout stays readable after the cache is removed.
+// Otherwise the checkout hardlinks a per-user mirror; a base that does not
+// match the remote is discarded for a full clone.
 func CloneFromRepositoryCache(ctx context.Context, root, repositoryID, remote, branch, workspace string, singleBranch bool, watch procwatch.Options) error {
 	dir := RepositoryCachePath(root, repositoryID)
+	if FastCacheEnabled() {
+		dir = FastMirrorPath(root, cacheUserFrom(ctx), remote)
+	}
 	if dir == "" {
 		return fmt.Errorf("仓库 %q 不能用作缓存目录名", repositoryID)
 	}
@@ -62,13 +68,17 @@ func CloneFromRepositoryCache(ctx context.Context, root, repositoryID, remote, b
 	if err := requireEmptyCloneDirectory(workspace); err != nil {
 		return err
 	}
+	if FastCacheEnabled() {
+		maybeMaintainFastCache(root, dir)
+	}
 	return procwatch.WithinTimeout(ctx, watch, func(ctx context.Context) (err error) {
 		unlock, err := lockRepositoryCache(ctx, dir)
 		if err != nil {
 			return err
 		}
 		defer unlock()
-		if err := refreshLockedCache(ctx, dir, remote, watch); err != nil {
+		meta, err := refreshLockedCache(ctx, dir, remote, watch)
+		if err != nil {
 			return err
 		}
 		if err := requireEmptyCloneDirectory(workspace); err != nil {
@@ -80,43 +90,68 @@ func CloneFromRepositoryCache(ctx context.Context, root, repositoryID, remote, b
 			}
 		}()
 
-		// Use Git's transport so the worktree gets its own objects and only
-		// reaches the refs advertised in the authenticated fetch.
-		args := []string{"clone", "--progress", "--no-local", "--branch", branch}
-		if singleBranch {
-			args = append(args, "--single-branch")
+		// Hardlink clones only on one device. Bind-mounted workspaces often
+		// live on a different mount than the host mirror (e.g. Docker Desktop:
+		// overlay vs /Users/.../.data); --local then fails with
+		// "Invalid cross-device link".
+		useLocal := FastCacheEnabled() && sameMountDevice(dir, workspace)
+		tail, err := runCloneFromMirror(ctx, workspace, dir, branch, singleBranch, useLocal, watch)
+		if err != nil && useLocal && cloneCrossDeviceFailure(tail) {
+			_ = emptyDirectory(workspace)
+			tail, err = runCloneFromMirror(ctx, workspace, dir, branch, singleBranch, false, watch)
 		}
-		args = append(args, "--", dir, ".")
-		watch.Redact = func(line string) string {
-			return redactContextGitSecrets(ctx, Redact(line, TokenFrom(ctx)))
-		}
-		tail, err := procwatch.Run(ctx, func(ctx context.Context) *exec.Cmd {
-			return localGitCommand(ctx, "-C", workspace, args...)
-		}, watch)
 		if err != nil {
 			return fmt.Errorf("git clone from repository cache: %w (%s)", err, tail)
 		}
-		return localGit(ctx, "-C", workspace, "remote", "set-url", "origin", remote)
+		if err := localGit(ctx, "-C", workspace, "remote", "set-url", "origin", remote); err != nil {
+			return err
+		}
+		noteFastResult(ctx, repositoryID, meta)
+		return finishFastCheckout(ctx, workspace, remote, branch, repositoryID, watch)
 	})
 }
 
-func refreshLockedCache(ctx context.Context, dir, remote string, watch procwatch.Options) error {
+func refreshLockedCache(ctx context.Context, dir, remote string, watch procwatch.Options) (cacheRefresh, error) {
+	bare, err := bareRepository(ctx, dir)
+	if err != nil {
+		return cacheRefresh{}, err
+	}
+	if !bare {
+		return replaceLockedCache(ctx, dir, remote, watch)
+	}
 	configured, err := localGitOutput(ctx, "--git-dir", dir, "config", "--local", "--get", "remote.origin.url")
 	if err := ctx.Err(); err != nil {
-		return err
+		return cacheRefresh{}, err
 	}
 	if err != nil || configured != remote {
 		return replaceLockedCache(ctx, dir, remote, watch)
 	}
+	if FastCacheEnabled() && fetchIsFresh(dir) {
+		touchAccess(dir)
+		return cacheRefresh{}, nil
+	}
 	watch.Label = strings.Replace(watch.Label, "克隆", "更新", 1)
-	if _, err := Watch(ctx, dir, watch, "-C", dir, "fetch", "--progress", "--prune", "--force", "--", remote, "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"); err != nil {
-		return fmt.Errorf("git fetch: %w", err)
+	before := int64(0)
+	if FastCacheEnabled() {
+		before = packBytes(ctx, dir)
+	}
+	started := time.Now()
+	fetchWatch := fastFetchWatch(watch)
+	if _, err := Watch(ctx, dir, fetchWatch, "-C", dir, "fetch", "--progress", "--prune", "--force", "--", remote, "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"); err != nil {
+		// A killed fetch can leave the mirror half-updated. A refused or
+		// unreachable remote leaves the last complete mirror usable.
+		if FastCacheEnabled() && bareStill(ctx, dir) && ctx.Err() == nil && !procwatch.Stopped(err) {
+			log.Printf("warn: git cache fetch failed, using the last mirror: %v", err)
+			touchAccess(dir)
+			return cacheRefresh{fetchMs: time.Since(started).Milliseconds()}, nil
+		}
+		return cacheRefresh{}, fmt.Errorf("git fetch: %w", err)
 	}
 	// Fetch updates refs but leaves the bare repository's symbolic HEAD intact.
 	// The subsequent clone uses it to construct origin/HEAD.
-	advertised, err := Watch(ctx, dir, watch, "-C", dir, "ls-remote", "--symref", "--", remote, "HEAD")
+	advertised, err := Watch(ctx, dir, fetchWatch, "-C", dir, "ls-remote", "--symref", "--", remote, "HEAD")
 	if err != nil {
-		return fmt.Errorf("git ls-remote HEAD: %w", err)
+		return cacheRefresh{}, fmt.Errorf("git ls-remote HEAD: %w", err)
 	}
 	for _, line := range strings.Split(advertised, "\n") {
 		head, ok := strings.CutSuffix(line, "\tHEAD")
@@ -125,36 +160,109 @@ func refreshLockedCache(ctx context.Context, dir, remote string, watch procwatch
 		}
 		ref := strings.TrimPrefix(head, "ref: ")
 		if err := localGit(ctx, "--git-dir", dir, "show-ref", "--verify", "--quiet", ref); err != nil {
-			return err
+			return cacheRefresh{}, err
 		}
-		return localGit(ctx, "--git-dir", dir, "symbolic-ref", "HEAD", ref)
+		if err := localGit(ctx, "--git-dir", dir, "symbolic-ref", "HEAD", ref); err != nil {
+			return cacheRefresh{}, err
+		}
+		return fetchedMeta(ctx, dir, before, started), nil
 	}
-	return fmt.Errorf("remote does not advertise a symbolic HEAD")
+	return cacheRefresh{}, fmt.Errorf("remote does not advertise a symbolic HEAD")
 }
 
-func replaceLockedCache(ctx context.Context, dir, remote string, watch procwatch.Options) error {
+func bareStill(ctx context.Context, dir string) bool {
+	bare, err := bareRepository(ctx, dir)
+	return err == nil && bare
+}
+
+func replaceLockedCache(ctx context.Context, dir, remote string, watch procwatch.Options) (cacheRefresh, error) {
+	started := time.Now()
 	staging, err := os.MkdirTemp(filepath.Dir(dir), filepath.Base(dir)+".tmp-")
 	if err != nil {
-		return err
+		return cacheRefresh{}, err
 	}
 	defer os.RemoveAll(staging)
-	if _, err := Watch(ctx, filepath.Dir(dir), watch, "clone", "--bare", "--no-local", "--progress", "--", remote, staging); err != nil {
-		return fmt.Errorf("git clone --bare: %w", err)
+	cloneArgs := []string{"clone", "--bare", "--no-local", "--progress", "--", remote, staging}
+	if FastCacheEnabled() {
+		cloneArgs = []string{"clone", "--mirror", "--progress", "--", remote, staging}
+	}
+	if _, err := Watch(ctx, filepath.Dir(dir), watch, cloneArgs...); err != nil {
+		return cacheRefresh{}, fmt.Errorf("git clone --bare: %w", err)
 	}
 	// Use an explicit Git directory for hosts with safe.bareRepository=explicit.
 	if err := localGit(ctx, "--git-dir", staging, "config", "gc.auto", "0"); err != nil {
-		return err
+		return cacheRefresh{}, err
 	}
 	if err := localGit(ctx, "--git-dir", staging, "config", "maintenance.auto", "false"); err != nil {
-		return err
+		return cacheRefresh{}, err
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return cacheRefresh{}, err
 	}
 	if err := os.RemoveAll(dir); err != nil {
-		return err
+		return cacheRefresh{}, err
 	}
-	return os.Rename(staging, dir)
+	if err := os.Rename(staging, dir); err != nil {
+		return cacheRefresh{}, err
+	}
+	meta := cacheRefresh{cold: true, fetchMs: time.Since(started).Milliseconds()}
+	if FastCacheEnabled() {
+		meta.fetchBytes = packBytes(ctx, dir)
+		touchFetchStamp(dir)
+		touchAccess(dir)
+	}
+	return meta, nil
+}
+
+func runCloneFromMirror(ctx context.Context, workspace, mirror, branch string, singleBranch, useLocal bool, watch procwatch.Options) (string, error) {
+	args := []string{"clone", "--progress", "--no-local", "--branch", branch}
+	if useLocal {
+		args = []string{"clone", "--progress", "--local", "--branch", branch}
+	}
+	if singleBranch {
+		args = append(args, "--single-branch")
+	}
+	args = append(args, "--", mirror, ".")
+	watch.Redact = func(line string) string {
+		return redactContextGitSecrets(ctx, Redact(line, TokenFrom(ctx)))
+	}
+	return procwatch.Run(ctx, func(ctx context.Context) *exec.Cmd {
+		return localGitCommand(ctx, "-C", workspace, args...)
+	}, watch)
+}
+
+func cloneCrossDeviceFailure(tail string) bool {
+	return strings.Contains(tail, "Invalid cross-device link") ||
+		strings.Contains(tail, "cross-device link")
+}
+
+// sameMountDevice reports whether every existing path is on one st_dev.
+func sameMountDevice(paths ...string) bool {
+	var dev uint64
+	set := false
+	for _, path := range paths {
+		path = strings.TrimSpace(path)
+		if path == "" {
+			return false
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			return false
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			return false
+		}
+		if !set {
+			dev = stat.Dev
+			set = true
+			continue
+		}
+		if stat.Dev != dev {
+			return false
+		}
+	}
+	return set
 }
 
 func requireEmptyCloneDirectory(dir string) error {

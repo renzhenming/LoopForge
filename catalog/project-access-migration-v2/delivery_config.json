@@ -1,0 +1,4 @@
+{
+  "maxDeliverySlots": 4,
+  "_doc": "父 workflow v2-l 的 prep-waveN / sop-delivery-wN 槽位数；complex 需求只改此数字后执行 scripts/apply-project-access-migration-v2.py。gate-spec 上限与此一致（apply 会同步 handoff_helpers.MAX_DELIVERY_PLAN_WAVES）。"
+}

@@ -34,6 +34,16 @@ func cacheTestCommit(t *testing.T, dir, name string) string {
 	return cacheTestGit(t, dir, "rev-parse", "HEAD")
 }
 
+func TestSameMountDevice(t *testing.T) {
+	root := t.TempDir()
+	if !sameMountDevice(root, filepath.Join(root, "child")) {
+		t.Fatal("paths on one temp dir expected same device")
+	}
+	if sameMountDevice("") {
+		t.Fatal("empty path must not match")
+	}
+}
+
 func TestRepositoryCachePathRejectsUnsafeIDs(t *testing.T) {
 	root := t.TempDir()
 	if got := RepositoryCachePath(root, "service"); got != filepath.Join(root, "service.git") {
@@ -50,6 +60,7 @@ func TestRepositoryCachePathRejectsUnsafeIDs(t *testing.T) {
 }
 
 func TestCloneFromRepositoryCacheKeepsAnIndependentCheckout(t *testing.T) {
+	t.Setenv("LOOPFORGE_GIT_CACHE", "0")
 	config := filepath.Join(t.TempDir(), "gitconfig")
 	if err := os.WriteFile(config, []byte("[safe]\n\tbareRepository = explicit\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -114,6 +125,7 @@ func TestCloneFromRepositoryCacheKeepsAnIndependentCheckout(t *testing.T) {
 }
 
 func TestCloneFromRepositoryCacheReplacesABrokenCache(t *testing.T) {
+	t.Setenv("LOOPFORGE_GIT_CACHE", "0")
 	origin := t.TempDir()
 	cacheTestGit(t, origin, "init", "-q", "-b", "main")
 	head := cacheTestCommit(t, origin, "a.txt")
@@ -148,6 +160,7 @@ func TestCloneFromRepositoryCacheReplacesABrokenCache(t *testing.T) {
 }
 
 func TestRepositoryCacheRefreshFollowsRemoteDefaultBranch(t *testing.T) {
+	t.Setenv("LOOPFORGE_GIT_CACHE", "0")
 	ctx := context.Background()
 	root, origin := t.TempDir(), t.TempDir()
 	cacheTestGit(t, origin, "init", "-q", "-b", "previous")
@@ -169,6 +182,7 @@ func TestRepositoryCacheRefreshFollowsRemoteDefaultBranch(t *testing.T) {
 }
 
 func TestRepositoryCacheCheckoutUsesOneTimeout(t *testing.T) {
+	t.Setenv("LOOPFORGE_GIT_CACHE", "0")
 	ctx := context.Background()
 	root, origin := t.TempDir(), t.TempDir()
 	cacheTestGit(t, origin, "init", "-q", "-b", "main")
