@@ -68,6 +68,7 @@ func TestRunnerCloneKeepsItsTotalLimitConfigurable(t *testing.T) {
 }
 
 func TestRunnerRepositoryCacheDoesNotRetryAStoppedTransfer(t *testing.T) {
+	t.Setenv("LOOPFORGE_GIT_CACHE", "0")
 	t.Setenv(gitwork.CloneTimeoutEnv, "500ms")
 	calls := filepath.Join(t.TempDir(), "clone-calls")
 	t.Setenv("LOOPFORGE_TEST_CLONE_CALLS", calls)

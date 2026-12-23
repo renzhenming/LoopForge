@@ -16,6 +16,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"agentflow/internal/procwatch"
 )
 
 const (
@@ -33,14 +35,14 @@ const (
 	cacheMaintainEvery      = time.Hour
 )
 
-// FastCacheEnabled reports the gray-release switch. Empty and any value other
-// than 1 or true leave the existing repository cache in place.
+// FastCacheEnabled reports the git mirror cache switch. It is on unless
+// LOOPFORGE_GIT_CACHE is 0 or false.
 func FastCacheEnabled() bool {
 	switch strings.TrimSpace(os.Getenv(envGitCache)) {
-	case "1", "true", "TRUE", "True":
-		return true
-	default:
+	case "0", "false", "FALSE", "False":
 		return false
+	default:
+		return true
 	}
 }
 
@@ -139,7 +141,7 @@ type cacheStatsKey struct{}
 type CacheStats struct {
 	mu      sync.Mutex
 	repos   map[string]CacheResult
-	offline bool
+	offline map[string]bool
 }
 
 // WithCacheStats attaches a collector the checkout records into.
@@ -164,27 +166,45 @@ func cacheStatsFrom(ctx context.Context) *CacheStats {
 	return stats
 }
 
-func markCacheOffline(ctx context.Context) {
+func markCacheOffline(ctx context.Context, repositoryID string) {
+	if repositoryID == "" {
+		return
+	}
 	stats := cacheStatsFrom(ctx)
 	if stats == nil {
 		return
 	}
 	stats.mu.Lock()
-	stats.offline = true
+	if stats.offline == nil {
+		stats.offline = map[string]bool{}
+	}
+	stats.offline[repositoryID] = true
 	stats.mu.Unlock()
 }
 
-// CacheKeptOffline reports that the mirror was served because the remote
-// could not be compared. Callers may keep the cached base instead of failing
-// the following fetch.
-func CacheKeptOffline(ctx context.Context) bool {
+// CacheKeptOffline reports that this repository's mirror was served because
+// its remote could not be compared. Another repository in the same checkout
+// is unaffected.
+func CacheKeptOffline(ctx context.Context, repositoryID string) bool {
 	stats := cacheStatsFrom(ctx)
-	if stats == nil {
+	if stats == nil || repositoryID == "" {
 		return false
 	}
 	stats.mu.Lock()
 	defer stats.mu.Unlock()
-	return stats.offline
+	return stats.offline[repositoryID]
+}
+
+// fastFetchWatch bounds only the mirror fetch. The caller's clone budget is
+// left alone, so a large first mirror is not killed by the fetch timeout and
+// then refused a full-clone fallback.
+func fastFetchWatch(watch procwatch.Options) procwatch.Options {
+	if !FastCacheEnabled() || watch.Timeout > 0 {
+		return watch
+	}
+	watch.Timeout = FastCacheFetchTimeout()
+	watch.TimeoutEnv = envGitCacheTimeout
+	return watch
 }
 
 func noteCache(ctx context.Context, repositoryID string, update func(*CacheResult)) {
@@ -324,7 +344,7 @@ func bareRepository(ctx context.Context, dir string) (bool, error) {
 	return out == "true", nil
 }
 
-func finishFastCheckout(ctx context.Context, workspace, remote, branch string, watch procwatch.Options) error {
+func finishFastCheckout(ctx context.Context, workspace, remote, branch, repositoryID string, watch procwatch.Options) error {
 	if !FastCacheEnabled() {
 		return nil
 	}
@@ -332,10 +352,13 @@ func finishFastCheckout(ctx context.Context, workspace, remote, branch string, w
 	if !ok {
 		return fmt.Errorf("git cache checkout has no HEAD")
 	}
-	advertised, err := Watch(ctx, workspace, watch, "-C", workspace, "ls-remote", "--", remote, "refs/heads/"+branch)
+	advertised, err := Watch(ctx, workspace, fastFetchWatch(watch), "-C", workspace, "ls-remote", "--", remote, "refs/heads/"+branch)
 	if err != nil {
+		if procwatch.Stopped(err) || ctx.Err() != nil {
+			return err
+		}
 		log.Printf("warn: git cache cannot compare %s with the remote, keeping the cached checkout: %v", branch, err)
-		markCacheOffline(ctx)
+		markCacheOffline(ctx, repositoryID)
 		return nil
 	}
 	remoteSHA := remoteHeadSHA(advertised, branch)
@@ -423,13 +446,18 @@ func maybeMaintainFastCache(root, keep string) {
 		return
 	}
 	cacheMaintainMu.Lock()
-	defer cacheMaintainMu.Unlock()
 	stamp := filepath.Join(root, ".maintain")
 	if info, err := os.Stat(stamp); err == nil && time.Since(info.ModTime()) < cacheMaintainEvery {
+		cacheMaintainMu.Unlock()
 		return
 	}
 	_ = os.MkdirAll(root, 0o700)
 	touchStamp(stamp)
+	cacheMaintainMu.Unlock()
+	go maintainMirrors(root, keep)
+}
+
+func maintainMirrors(root, keep string) {
 	type mirror struct {
 		path string
 		used time.Time
@@ -465,15 +493,9 @@ func maybeMaintainFastCache(root, keep string) {
 		if total <= maxBytes || item.path == keep {
 			continue
 		}
-		if mirrorBusy(item.path) {
+		if !deleteMirror(item.path) {
 			continue
 		}
-		if err := os.RemoveAll(item.path); err != nil {
-			continue
-		}
-		_ = os.Remove(item.path + ".lock")
-		_ = os.Remove(fetchStamp(item.path))
-		_ = os.Remove(accessStamp(item.path))
 		total -= item.size
 	}
 }
@@ -490,9 +512,43 @@ func mirrorUsed(dir string) time.Time {
 }
 
 func gcMirror(dir string) {
+	unlock, ok := lockMirror(dir)
+	if !ok {
+		return
+	}
+	defer unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	_ = localGit(ctx, "--git-dir", dir, "gc", "--prune=now")
+}
+
+func deleteMirror(dir string) bool {
+	unlock, ok := lockMirror(dir)
+	if !ok {
+		return false
+	}
+	defer unlock()
+	if err := os.RemoveAll(dir); err != nil {
+		return false
+	}
+	_ = os.Remove(fetchStamp(dir))
+	_ = os.Remove(accessStamp(dir))
+	return true
+}
+
+func lockMirror(dir string) (func(), bool) {
+	file, err := os.OpenFile(dir+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, false
+	}
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = file.Close()
+		return nil, false
+	}
+	return func() {
+		_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+		_ = file.Close()
+	}, true
 }
 
 func dirSize(root string) int64 {
@@ -508,17 +564,4 @@ func dirSize(root string) int64 {
 		return nil
 	})
 	return total
-}
-
-func mirrorBusy(dir string) bool {
-	file, err := os.OpenFile(dir+".lock", os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return true
-	}
-	defer file.Close()
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return true
-	}
-	_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
-	return false
 }

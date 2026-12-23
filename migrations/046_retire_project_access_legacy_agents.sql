@@ -1,5 +1,5 @@
 -- 下线旧链 ProjectAccess 角色与 skill（v2 仅保留 pa-*）
--- 应用：python3 scripts/apply-project-access-migration-v2.py（含引用检查）
+-- 应用：python3 scripts/apply-project-access-migration-new.py（含引用检查）
 -- 手动执行前请确认无 workflow.nodes 仍引用下列 agent id。
 
 DELETE FROM skill_files WHERE skill_id IN (

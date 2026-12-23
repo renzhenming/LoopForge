@@ -13,6 +13,7 @@ import (
 )
 
 func TestWithRepositoryCacheForHostSideCheckout(t *testing.T) {
+	t.Setenv("LOOPFORGE_GIT_CACHE", "0")
 	previous := RepositoryCacheRoot()
 	t.Cleanup(func() { repositoryCacheRoot.Store(previous) })
 	if err := SetRepositoryCacheRoot(t.TempDir()); err != nil {
@@ -41,6 +42,7 @@ func TestWithRepositoryCacheForHostSideCheckout(t *testing.T) {
 
 // Seatbelt allows ordinary host temporary files, but Git caches are host-only.
 func TestSeatbeltHidesRepositoryCache(t *testing.T) {
+	t.Setenv("LOOPFORGE_GIT_CACHE", "0")
 	binary, err := exec.LookPath("sandbox-exec")
 	if err != nil {
 		t.Skip("seatbelt unavailable")
@@ -69,5 +71,38 @@ func TestSeatbeltHidesRepositoryCache(t *testing.T) {
 	}
 	if err := exec.Command(binary, "-p", profile, "/bin/cat", fixture).Run(); err == nil {
 		t.Fatal("sandbox could read host repository cache")
+	}
+}
+
+func TestFastCacheIncludesDockerAndStaysHidden(t *testing.T) {
+	previous := RepositoryCacheRoot()
+	previousReady := fastCacheReady.Load()
+	t.Cleanup(func() {
+		repositoryCacheRoot.Store(previous)
+		fastCacheReady.Store(previousReady)
+	})
+	dir := t.TempDir()
+	t.Setenv("LOOPFORGE_GIT_CACHE", "1")
+	t.Setenv("LOOPFORGE_GIT_CACHE_DIR", dir)
+	if err := SetRepositoryCacheRoot(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if !fastCacheReady.Load() {
+		t.Fatal("fast cache did not become ready")
+	}
+	root := RepositoryCacheRoot()
+	if !strings.HasPrefix(root, dir) {
+		t.Fatalf("cache root = %q, want a directory under %s", root, dir)
+	}
+	if got := gitwork.RepositoryCacheFrom(WithRepositoryCacheFor(context.Background(), domain.SandboxDriverDocker)); got != root {
+		t.Fatalf("docker cache = %q, want %q", got, root)
+	}
+	workspace := t.TempDir()
+	profile, err := seatbeltProfileCommand(workspace, SandboxRequirements{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(profile, dir) {
+		t.Fatalf("seatbelt profile does not hide %s", dir)
 	}
 }

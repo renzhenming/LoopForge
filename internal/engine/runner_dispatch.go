@@ -563,7 +563,12 @@ func (e *Engine) dispatchRunnerScript(ctx context.Context, runnerID string, run 
 		if message == "" {
 			message = "script failed on runner"
 		}
-		return final.Result, runnerNodeError(final.Outputs, message)
+		detailSource := strings.TrimSpace(final.Result)
+		if detailSource == "" {
+			detailSource = strings.TrimSpace(final.Error)
+		}
+		enhanced := scriptNodeExecutionError(errors.New(message), detailSource)
+		return final.Result, runnerNodeError(final.Outputs, enhanced.Error())
 	}
 }
 
@@ -774,7 +779,12 @@ func (e *Engine) dispatchRunnerCommand(ctx context.Context, runnerID, runID, nod
 		if msg == "" {
 			msg = "command failed on runner"
 		}
-		return final.Result, runnerNodeError(final.Outputs, msg)
+		detailSource := strings.TrimSpace(final.Result)
+		if detailSource == "" {
+			detailSource = msg
+		}
+		enhanced := scriptNodeExecutionError(errors.New(msg), detailSource)
+		return final.Result, runnerNodeError(final.Outputs, enhanced.Error())
 	}
 }
 

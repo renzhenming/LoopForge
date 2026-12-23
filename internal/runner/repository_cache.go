@@ -22,6 +22,7 @@ func cloneFromRepositoryCache(ctx context.Context, workspace string, repo *domai
 		if procwatch.Stopped(err) || ctx.Err() != nil {
 			return false, err
 		}
+		gitwork.NoteCacheFallback(ctx, repo.RepositoryID)
 		log.Printf("runner checkout: repository cache of %s unavailable, cloning fully: %s", repo.RepositoryID, cloneOutput([]byte(err.Error()), repo.GitToken))
 		return false, nil
 	}

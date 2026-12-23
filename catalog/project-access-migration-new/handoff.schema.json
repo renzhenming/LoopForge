@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ProjectAccessMigrationHandoffNew",
+  "description": "【新】SOP：四阶段卷宗；实现四段与 DAG 节点 id 一致。",
+  "type": "object",
+  "required": ["schemaVersion", "complexity"],
+  "properties": {
+    "schemaVersion": { "const": 3 },
+    "complexity": { "enum": ["M", "L"] },
+    "clarify": {
+      "type": "object",
+      "description": "acceptance[] 为 AC 真源"
+    },
+    "plan": {
+      "type": "object",
+      "description": "checklist[]、stages[]（stageId + checklistIds[]）"
+    },
+    "build": {
+      "type": "object",
+      "properties": {
+        "currentStage": {
+          "type": "string",
+          "enum": ["scaffold", "core-flow", "implementation", "hardening"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["not_started", "in_progress", "done"]
+        },
+        "stageResults": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["stageId", "status"],
+            "properties": {
+              "stageId": {
+                "type": "string",
+                "enum": ["scaffold", "core-flow", "implementation", "hardening"]
+              },
+              "status": {
+                "type": "string",
+                "enum": ["pending", "in_progress", "complete", "blocked"]
+              },
+              "summary": { "type": "string" },
+              "commits": { "type": "array", "items": { "type": "string" } },
+              "checklistDone": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "本段完成的 checklist id"
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "checklistResults": {
+          "type": "array",
+          "description": "仅 hardening 后汇总全单",
+          "items": {
+            "type": "object",
+            "required": ["id", "status"],
+            "properties": {
+              "id": { "type": "string" },
+              "status": { "type": "string", "enum": ["pending", "pass", "fail", "skipped"] },
+              "refs": { "type": "array", "items": { "type": "string" } }
+            },
+            "additionalProperties": true
+          }
+        }
+      }
+    },
+    "review": {
+      "type": "object",
+      "description": "review 节点：verdict=pass 后 ship 才可推送",
+      "properties": {
+        "verdict": { "type": "string", "enum": ["pass", "fail", "pending"] },
+        "blocking": { "type": "array", "items": { "type": "string" } },
+        "advisory": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  },
+  "additionalProperties": true
+}

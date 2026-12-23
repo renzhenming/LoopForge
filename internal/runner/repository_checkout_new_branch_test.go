@@ -33,6 +33,7 @@ func TestCloneRepositoryCreatesOnlyNewWorkBranch(t *testing.T) {
 // The runner uses its cache and produces an independent checkout. A branch
 // the repository lacks still fails after the direct clone fallback.
 func TestCloneRepositoryStartsFromRepositoryCache(t *testing.T) {
+	t.Setenv("LOOPFORGE_GIT_CACHE", "0")
 	remote := bareRemoteWithBaseline(t)
 	root := t.TempDir()
 	ctx := gitwork.WithRepositoryCache(context.Background(), root)

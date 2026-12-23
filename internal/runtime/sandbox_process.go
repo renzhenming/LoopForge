@@ -488,6 +488,11 @@ func seatbeltProfileCommand(workspace string, requirements SandboxRequirements) 
 	// The cache is private to the host side even when a sandbox has access
 	// to the host's temporary directory.
 	b.WriteString(`(deny file-read* file-write* (regex #"^(/private)?/tmp/[.]loopforge-repository-cache-[0-9]+(/|$)"))` + "\n")
+	if deny := repositoryCacheSeatbeltRoot(); deny != "" {
+		for _, variant := range seatbeltPathVariants(deny) {
+			fmt.Fprintf(&b, "(deny file-read* file-write* (subpath %s))\n", strconv.Quote(variant))
+		}
+	}
 	if gitTools, err := nativeGitToolsRoot(); err == nil {
 		for _, path := range seatbeltPathVariants(gitTools) {
 			fmt.Fprintf(&b, "(deny file-write* (subpath %s))\n", strconv.Quote(path))

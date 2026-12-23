@@ -253,12 +253,13 @@ func sameMountDevice(paths ...string) bool {
 		if !ok {
 			return false
 		}
+		inoDev := uint64(stat.Dev)
 		if !set {
-			dev = stat.Dev
+			dev = inoDev
 			set = true
 			continue
 		}
-		if stat.Dev != dev {
+		if inoDev != dev {
 			return false
 		}
 	}

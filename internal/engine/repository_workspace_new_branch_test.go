@@ -161,6 +161,7 @@ func TestResumeRejectsRemoteBranchCreatedElsewhere(t *testing.T) {
 // The host cache produces an independent checkout with the same branch scope
 // as the normal platform clone.
 func TestPrepareRepositoryClonesFromRepositoryCache(t *testing.T) {
+	t.Setenv("LOOPFORGE_GIT_CACHE", "0")
 	remote := newBranchRemote(t)
 	root := t.TempDir()
 	ctx := gitwork.WithRepositoryCache(context.Background(), root)

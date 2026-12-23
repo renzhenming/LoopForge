@@ -371,8 +371,16 @@ func TestSafeGitRefAndNodeFormattingHelpers(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "handoff.slice: wave-2") || !strings.Contains(err.Error(), "AC-5") {
 		t.Fatalf("wave-next feedback block = %v", err)
 	}
-	if scriptFailureDetail("# 脚本执行结果\n\n") != "" {
+	if scriptFailureDetail("# 脚本执行结果\n\n- 标准输出：无\n") != "" {
 		t.Fatal("skip placeholder stdout")
+	}
+	report := "# 脚本执行结果\n\n- 语言：Shell\n- 状态：失败\n- 耗时：1 ms\n- 标准输出：阻断：build 关卡：acEvidence 引用无效\n"
+	if got := scriptFailureDetail(report); got == "" || !strings.Contains(got, "阻断：build") {
+		t.Fatalf("report stdout detail = %q", got)
+	}
+	err = scriptNodeExecutionError(errors.New("exit status 1"), report)
+	if err == nil || !strings.Contains(err.Error(), "阻断：build") {
+		t.Fatalf("report markdown attach = %v", err)
 	}
 	if joinGateCommands([]string{" ", "echo one"}, nil) != "echo one" || !strings.HasPrefix(joinGateCommands([]string{"echo one", "echo two"}, nil), "set -e") {
 		t.Fatal("gate command joining")

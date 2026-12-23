@@ -1076,15 +1076,13 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			attempt := 1
 			resumeSessionID := ""
 			resumeFeedback := ""
+			gateMissingRecovery := feedback == gateMissingRetryMarker
 			if nr := current.Nodes[node.ID]; nr != nil {
 				if nr.Attempt > 0 {
 					attempt = nr.Attempt
 				}
 				resumeSessionID = strings.TrimSpace(nr.ResumeSessionID)
 				resumeFeedback = strings.TrimSpace(nr.Feedback)
-				if feedback == gateMissingRetryMarker {
-					resumeSessionID = strings.TrimSpace(nr.SessionID)
-				}
 			}
 			invocationID := fmt.Sprintf("%s-%d-%d", nodeControlKey(current, node.ID), attempt, invocationSeq)
 			rendered := applyPromptPlaceholders(e.repo, wf, effectiveNode, &agent, current)
@@ -1096,22 +1094,33 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			if repositoryPreview == nil {
 				prompt = appendArtifactContract(prompt, effectiveNode, current.RepositoryContexts())
 			}
-			if feedback != "" && feedback != gateMissingRetryMarker {
-				template := agent.Loop.FeedbackPrompt
-				if template == "" {
-					template = lang.Text("上一轮未通过 Agent 门禁。请根据以下反馈在同一工作区内修正，只重做失败部分：\n{{feedback}}",
-						"The previous attempt failed a gate. Use the feedback to fix the failed part in the same workspace:\n{{feedback}}")
-				}
-				prompt += "\n\n" + strings.ReplaceAll(template, "{{feedback}}", feedback)
-			}
-			if resumeSessionID != "" {
-				prompt = lang.Text("请从刚才中断的位置继续执行。", "Resume from where you stopped. Use English for progress and results.")
+			if gateMissingRecovery {
+				// Codex `exec resume` often omits injected MCP tools such as
+				// agentflow-gate; start a fresh invocation with a submit-only prompt.
+				resumeSessionID = ""
+				prompt = lang.Text("上一轮执行已结束，但未收到 submit_gate_result。工作区产物保持不变；禁止运行 git、shell 或其它会改动工作区的操作。",
+					"The previous run ended without submit_gate_result. Workspace artifacts are unchanged; do not run git, shell, or other workspace-mutating commands.")
 				if resumeFeedback != "" {
-					prompt += lang.Text("\n\n操作员补充了以下信息，请结合它继续：\n\n", "\n\nContinue using the operator’s additional information:\n\n") + resumeFeedback
+					prompt += lang.Text("\n\n操作员补充了以下信息，请结合它交卷：\n\n", "\n\nContinue using the operator’s additional information when submitting:\n\n") + resumeFeedback
+				}
+			} else {
+				if feedback != "" {
+					template := agent.Loop.FeedbackPrompt
+					if template == "" {
+						template = lang.Text("上一轮未通过 Agent 门禁。请根据以下反馈在同一工作区内修正，只重做失败部分：\n{{feedback}}",
+							"The previous attempt failed a gate. Use the feedback to fix the failed part in the same workspace:\n{{feedback}}")
+					}
+					prompt += "\n\n" + strings.ReplaceAll(template, "{{feedback}}", feedback)
+				}
+				if resumeSessionID != "" {
+					prompt = lang.Text("请从刚才中断的位置继续执行。", "Resume from where you stopped. Use English for progress and results.")
+					if resumeFeedback != "" {
+						prompt += lang.Text("\n\n操作员补充了以下信息，请结合它继续：\n\n", "\n\nContinue using the operator’s additional information:\n\n") + resumeFeedback
+					}
 				}
 			}
 			if requiresSubmit {
-				prompt = appendSubmitGateInstruction(lang, prompt, node.RejectTo, feedback == gateMissingRetryMarker)
+				prompt = appendSubmitGateInstruction(lang, prompt, node.RejectTo, gateMissingRecovery)
 				if labels := routeLabels(wf, node.ID); len(labels) > 0 {
 					prompt += fmt.Sprintf(lang.Text("\n\n本节点负责选择下游分支。提交 pass 或 human 时，可在 route 中提交一个或多个路由标签，可选值：%s。human 的 route 会在人工批准后生效；如果打回上游则会丢弃并重新计算。",
 						"\n\nThis node selects the downstream path. With pass or human, use one or more labels in route. Allowed labels: %s. A human route takes effect after approval. Rework discards it and recalculates the route."), strings.Join(labels, ", "))
@@ -1828,7 +1837,7 @@ const (
 
 func scriptFailureDetail(output string) string {
 	text := strings.TrimSpace(output)
-	if text == "" || strings.HasPrefix(text, "# 脚本执行结果") {
+	if text == "" {
 		return ""
 	}
 	if stdout, isReport := scriptExecutionReportStdout(text); isReport {
@@ -1836,6 +1845,9 @@ func scriptFailureDetail(output string) string {
 			return ""
 		}
 		text = stdout
+	}
+	if detail := gateBlockerDetail(text); detail != "" {
+		return detail
 	}
 	if block := extractMarkedBlock(text, waveNextFeedbackBegin, waveNextFeedbackEnd); block != "" {
 		const limit = 8_000
@@ -1861,20 +1873,6 @@ func scriptFailureDetail(output string) string {
 	return text
 }
 
-func extractMarkedBlock(text, begin, end string) string {
-	start := strings.Index(text, begin)
-	if start < 0 {
-		return ""
-	}
-	start += len(begin)
-	rest := text[start:]
-	finish := strings.Index(rest, end)
-	if finish < 0 {
-		return strings.TrimSpace(rest)
-	}
-	return strings.TrimSpace(rest[:finish])
-}
-
 // scriptExecutionReportStdout extracts the stdout section from the engine's
 // script summary markdown. Placeholder reports use「标准输出：无」and carry no detail.
 func scriptExecutionReportStdout(text string) (stdout string, isReport bool) {
@@ -1890,10 +1888,49 @@ func scriptExecutionReportStdout(text string) (stdout string, isReport bool) {
 	if rest == "" || rest == "无" {
 		return "", true
 	}
+	// Stop before the next summary bullet if a longer stdout block was embedded.
 	if cut := strings.Index(rest, "\n\n- "); cut >= 0 {
 		rest = rest[:cut]
 	}
 	return strings.TrimSpace(rest), true
+}
+
+// gateBlockerDetail prefers explicit 阻断： lines from verification gates.
+func gateBlockerDetail(text string) string {
+	var blockers []string
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || !strings.Contains(line, "阻断：") {
+			continue
+		}
+		if len(line) > 2_000 {
+			line = line[len(line)-2_000:]
+		}
+		blockers = append(blockers, line)
+	}
+	if len(blockers) == 0 {
+		return ""
+	}
+	joined := strings.Join(blockers, "；")
+	const limit = 8_000
+	if len(joined) > limit {
+		return joined[len(joined)-limit:]
+	}
+	return joined
+}
+
+func extractMarkedBlock(text, begin, end string) string {
+	start := strings.Index(text, begin)
+	if start < 0 {
+		return ""
+	}
+	start += len(begin)
+	rest := text[start:]
+	finish := strings.Index(rest, end)
+	if finish < 0 {
+		return strings.TrimSpace(rest)
+	}
+	return strings.TrimSpace(rest[:finish])
 }
 
 func clipHumanGateDetail(detail string) string {

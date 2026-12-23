@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -302,7 +303,15 @@ func prepareRepository(ctx context.Context, workspace string, repository domain.
 	// baseline refspec when its tracking ref is missing.
 	if _, ok := gitRevParse(ctx, workspace, "refs/remotes/origin/"+baseBranch); !ok {
 		if err := fetchRemoteWorkBranch(ctx, workspace, baseBranch); err != nil {
-			return fmt.Errorf("refresh base branch %s: %w", baseBranch, err)
+			if gitwork.CacheKeptOffline(ctx, repository.RepositoryID) {
+				if _, ok := gitwork.RevParse(ctx, workspace, "refs/remotes/origin/"+baseBranch); ok {
+					log.Printf("warn: refresh of base branch %s failed, using the cached base: %v", baseBranch, err)
+				} else {
+					return fmt.Errorf("refresh base branch %s: %w", baseBranch, err)
+				}
+			} else {
+				return fmt.Errorf("refresh base branch %s: %w", baseBranch, err)
+			}
 		}
 	}
 	if _, err := gitC(ctx, workspace, "checkout", "--force", "-B", "agentflow-base", "origin/"+baseBranch); err != nil {

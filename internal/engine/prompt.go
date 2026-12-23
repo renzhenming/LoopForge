@@ -276,7 +276,11 @@ func compileTaskPrompt(node domain.WorkflowNode, roleName, rolePrompt string, ga
 	}
 	var deliverables []string
 	for _, artifact := range node.ArtifactOutputs {
-		deliverables = append(deliverables, artifact.Name+lang.Text("：在工作区创建 `", ": create `")+artifact.Path+"`")
+		required := ""
+		if artifact.Required {
+			required = lang.Text("（必需；每次 retry/rework 都必须重新生成本次 attempt 的文件）", " (required; regenerate this file for every retry/rework attempt)")
+		}
+		deliverables = append(deliverables, artifact.Name+lang.Text("：在工作区创建 `", ": create `")+artifact.Path+"`"+required)
 	}
 	var criteria []string
 	for _, gate := range gates {

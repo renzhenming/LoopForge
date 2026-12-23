@@ -192,12 +192,12 @@ func TestFastCacheConcurrentClonesStayReadable(t *testing.T) {
 func TestCacheKeptOfflineStartsClear(t *testing.T) {
 	t.Setenv("LOOPFORGE_GIT_CACHE", "1")
 	ctx, _ := WithCacheStats(context.Background())
-	if CacheKeptOffline(ctx) {
+	if CacheKeptOffline(ctx, "service") {
 		t.Fatal("offline before a failed remote compare")
 	}
-	markCacheOffline(ctx)
-	if !CacheKeptOffline(ctx) {
-		t.Fatal("offline flag was not recorded")
+	markCacheOffline(ctx, "service")
+	if !CacheKeptOffline(ctx, "service") || CacheKeptOffline(ctx, "other") {
+		t.Fatal("offline flag leaked across repositories")
 	}
 }
 

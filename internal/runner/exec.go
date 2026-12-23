@@ -108,6 +108,13 @@ func (d *Daemon) executeSandboxProcess(ctx context.Context, task domain.RunnerTa
 			batcher.finalizeProtocol(err == nil)
 			batcher.flush(context.Background())
 			result := execResult{result: batcher.taskResult(completed.output)}
+			if completed.err != nil && strings.TrimSpace(result.result) == "" {
+				if tail := strings.TrimSpace(batcher.result()); tail != "" {
+					result.result = tail
+				} else if tail := strings.TrimSpace(completed.output); tail != "" {
+					result.result = tailString(tail, resultTailBytes)
+				}
+			}
 			if stalledOut {
 				result.status = domain.RunnerTaskFailed
 				result.errMsg = fmt.Sprintf("executor produced no output for %s (stall timeout)", stallTimeout)
