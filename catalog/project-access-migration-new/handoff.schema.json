@@ -9,11 +9,53 @@
     "complexity": { "enum": ["M", "L"] },
     "clarify": {
       "type": "object",
-      "description": "acceptance[] 为 AC 真源"
+      "description": "acceptance[] 为 AC 真源；resolvedDecisions[] 闭合实现口径；recommendedSlicing 供 plan 沿用",
+      "properties": {
+        "resolvedDecisions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "summary": { "type": "string" },
+              "evidence": { "type": "string" }
+            },
+            "additionalProperties": true
+          }
+        },
+        "recommendedSlicing": {
+          "type": "object",
+          "properties": {
+            "primary": { "type": "string", "enum": ["A", "B", "C", "D"] },
+            "units": { "type": "array", "items": { "type": "string" } }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
     },
     "plan": {
       "type": "object",
-      "description": "checklist[]、stages[]（stageId + checklistIds[]）"
+      "description": "checklist[]、stages[]（stageId + checklistIds[]）、可选 slicing（切分策略主型与 slice units）",
+      "properties": {
+        "slicing": {
+          "type": "object",
+          "properties": {
+            "primary": {
+              "type": "string",
+              "enum": ["A", "B", "C", "D"],
+              "description": "A 深栈 B 广栈 C 横切 D 修补；见 pa-new-plan"
+            },
+            "units": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "并列 slice unit 名（B 型为各 Parser/格式）"
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
     },
     "build": {
       "type": "object",

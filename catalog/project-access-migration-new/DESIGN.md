@@ -145,6 +145,20 @@ flowchart LR
 - **M 级小需求**仍走四段 DAG（略重），换取与 L 同一套漏斗与 handoff；若对比后太冗，可为 complexity=M 增「快捷 workflow」变体（日后）。
 - **无 Run 期 gate**：通过率初期可能低于「全脚本墙」，但 human 原因会更可读，便于补墙。
 - **schemaVersion=3** 与 v2 不兼容：勿在同一 Run 混用。
+- **四段切片**：DAG 上 `scaffold`～`hardening` 为固定节奏槽；**每段 checklist 内容由 plan 按需求形状选型**（深栈 A / 广栈 B / 横切 C / 修补 D），见 skill **`pa-new-plan`**「切分策略」。广栈（多 LandStar Parser）禁止把所有并列子域塞进同一 `implementation` 段。
+
+## 9.1 plan 切分策略（摘要）
+
+| 型 | 典型需求 | implementation 段宜放什么 |
+|----|----------|---------------------------|
+| A 深栈 | GCP 类导出竖井 | 子模块/子报告，非全部塞进一段 |
+| B 广栈 | 多格式导入 | **其余** parser（core-flow 仅 1 个样板 unit） |
+| C 横切 | 管道改造 | 剩余管道触点 |
+| D 修补 | develop 已有 | 缺口 checklist |
+
+Build/review 对 **B 型**有独立防合并、LandStar 逐条抽检规则（`pa-new-build` / `pa-new-review`）。
+
+**澄清与方案同级严格**：影响实现的口径在 **clarify** 用 `resolvedDecisions` 闭合（见 `pa-new-clarify`）；plan 不再承接「悬空 INCONCLUSIVE」。
 
 ## 10. 目录与安装
 

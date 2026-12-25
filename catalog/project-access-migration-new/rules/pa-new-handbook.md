@@ -18,9 +18,10 @@
 - 按绑定 **【新】skill 自检表** 通过后 `submit_gate_result(pass)`。
 - **不要**运行 `run_pa_gate.py` / `gate_*.py`；不要因无脚本交 human。
 
-## 打回
+## 澄清与方案（同级严格）
 
-- **plan** → **clarify**（`rejectTo: clarify`）。
+- **clarify** 与 **plan** 共用同一闭合标准：影响实现的口径须在澄清阶段 **`resolvedDecisions`** 闭合，或 **human**；不得把 INCONCLUSIVE 留给 plan 挡枪。
+- **plan** → **clarify**（`rejectTo: clarify`）仅用于 clarify **违反**上述闭合或 evidence 不足（历史 Run / 漏项）；正常应 **clarify 一次闭合、plan 一次过**。
 - **review** → **hardening**（`rejectTo: hardening`）：blocking 须回实现收尾修。
 - 其他阻塞用 **human**。
 
