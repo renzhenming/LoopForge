@@ -21,6 +21,7 @@
 ## 澄清与方案（同级严格）
 
 - **clarify** 与 **plan** 共用同一闭合标准：影响实现的口径须在澄清阶段 **`resolvedDecisions`** 闭合，或 **human**；不得把 INCONCLUSIVE 留给 plan 挡枪。
+- **切分主型**仅 **A 深栈 / B 广栈**（见 `pa-new-plan`）；交卷时只启用与 `primary` 一致的附录自检，不得按 B 规则审 A 需求。
 - **plan** → **clarify**（`rejectTo: clarify`）仅用于 clarify **违反**上述闭合或 evidence 不足（历史 Run / 漏项）；正常应 **clarify 一次闭合、plan 一次过**。
 - **review** → **hardening**（`rejectTo: hardening`）：blocking 须回实现收尾修。
 - 其他阻塞用 **human**。

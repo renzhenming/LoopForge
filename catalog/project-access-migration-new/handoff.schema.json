@@ -26,8 +26,12 @@
         "recommendedSlicing": {
           "type": "object",
           "properties": {
-            "primary": { "type": "string", "enum": ["A", "B", "C", "D"] },
-            "units": { "type": "array", "items": { "type": "string" } }
+            "primary": { "type": "string", "enum": ["A", "B"] },
+            "units": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "分摊单元：A=模块/子域/链路阶段；B=格式/Parser/独立 LS 类"
+            }
           },
           "additionalProperties": true
         }
@@ -43,13 +47,13 @@
           "properties": {
             "primary": {
               "type": "string",
-              "enum": ["A", "B", "C", "D"],
-              "description": "A 深栈 B 广栈 C 横切 D 修补；见 pa-new-plan"
+              "enum": ["A", "B"],
+              "description": "A 深栈 B 广栈；见 pa-new-plan"
             },
             "units": {
               "type": "array",
               "items": { "type": "string" },
-              "description": "并列 slice unit 名（B 型为各 Parser/格式）"
+              "description": "分摊单元：A=模块/子域/链路阶段；B=格式/Parser/独立 LS 类"
             }
           },
           "additionalProperties": true
